@@ -71,3 +71,47 @@ function addBtn(){
 addBtn();document.addEventListener('DOMContentLoaded',addBtn);window.addEventListener('load',addBtn);
 D.ev('info','debug-bench v1 ativo');
 })();
+/* ---------- teste de descodificacao no ficheiro real ---------- */
+(function(){
+var now=function(){return performance.now();},f1=function(x){return (Math.round(x*10)/10).toFixed(1);};
+async function bench2(log){
+  var c=(typeof S!=='undefined'&&S.clips&&S.clips[0]);if(!c){log('Sem clips no projeto.');return;}
+  var MB=await loadMB(),f=SRC[c.src].file;
+  var t0=Math.min(c.in+20,Math.max(c.in,c.out-8)),dur=5,fps=24,n=dur*fps,ts=[];for(var i=0;i<n;i++)ts.push(t0+i/fps);
+  log('Teste de descodificacao no ficheiro real: '+n+' imagens a '+fps+' fps, a partir de '+f1(t0)+' s da origem');
+  var inp=new MB.Input({formats:MB.ALL_FORMATS,source:new MB.BlobSource(f)}),tr=await inp.getPrimaryVideoTrack();
+  log('  faixa: '+tr.codec+' '+tr.displayWidth+'x'+tr.displayHeight);
+  var gc=document.createElement('canvas');gc.width=1280;gc.height=720;
+  var gl=gc.getContext('webgl',{alpha:false,preserveDrawingBuffer:true,antialias:false}),px=new Uint8Array(4),tex=null;
+  if(gl){var vs='attribute vec2 p;varying vec2 uv;void main(){uv=vec2(p.x*.5+.5,1.-(p.y*.5+.5));gl_Position=vec4(p,0.,1.);}',fs='precision highp float;varying vec2 uv;uniform sampler2D tex;void main(){gl_FragColor=vec4(texture2D(tex,uv).rgb,1.);}';
+    var sh=function(t,s){var o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);return o;},pr=gl.createProgram();
+    gl.attachShader(pr,sh(gl.VERTEX_SHADER,vs));gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(pr);gl.useProgram(pr);
+    var b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+    var l=gl.getAttribLocation(pr,'p');gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,2,gl.FLOAT,false,0,0);
+    tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
+    [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]].forEach(function(x){gl.texParameteri(gl.TEXTURE_2D,x[0],x[1]);});
+    gl.viewport(0,0,1280,720);}
+  var up=function(src){gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);};
+  async function T(name,fn){try{var t=now(),r=await fn(),ms=now()-t;log('  '+name+': '+f1(ms/r.n)+' ms por '+(r.unit||'imagem')+' ('+f1(r.n/(ms/1000))+' por s; '+r.n+' em '+Math.round(ms)+' ms)');}catch(e){log('  '+name+': falhou ('+e.message+')');}}
+  await T('1. so descodificar tudo (VideoSampleSink, imagens da origem)',async function(){var s=new MB.VideoSampleSink(tr),k=0;for await(var x of s.samples(t0,t0+dur)){x.close();k++;}return{n:k,unit:'imagem da origem'};});
+  await T('2. descodificar a 24 fps (VideoSampleSink, sem desenhar)',async function(){var s=new MB.VideoSampleSink(tr),k=0;for await(var x of s.samplesAtTimestamps(ts)){if(x)x.close();k++;}return{n:k};});
+  await T('3. CanvasSink tamanho original, so iterar',async function(){var s=new MB.CanvasSink(tr),k=0;for await(var r of s.canvasesAtTimestamps(ts)){k++;}return{n:k};});
+  await T('4. CanvasSink largura 1664, so iterar',async function(){var s=new MB.CanvasSink(tr,{width:1664,poolSize:3}),k=0;for await(var r of s.canvasesAtTimestamps(ts)){k++;}return{n:k};});
+  if(gl){
+    await T('5. CanvasSink largura 1664 + texImage2D (o que a app faz hoje)',async function(){var s=new MB.CanvasSink(tr,{width:1664,poolSize:3}),k=0;for await(var r of s.canvasesAtTimestamps(ts)){up(r.canvas);k++;}return{n:k};});
+    await T('6. VideoSampleSink + VideoFrame + texImage2D',async function(){var s=new MB.VideoSampleSink(tr),k=0;for await(var x of s.samplesAtTimestamps(ts)){if(!x)continue;var vf=x.toVideoFrame();try{up(vf);}finally{vf.close();x.close();}k++;}return{n:k};});
+  }
+  log('Fim.');
+}
+var D=window.__fcDebug;D.runBench2=bench2;
+function addBtn2(){
+  var h=document.getElementById('fcdHead'),x=document.getElementById('fcdX'),tx=document.getElementById('fcdTxt');
+  if(!h||!x||document.getElementById('fcdBench2'))return;
+  var b=document.createElement('button');b.id='fcdBench2';b.textContent='Teste de descodificacao';
+  b.onclick=async function(){if(D.cur){tx.value='Espera pelo fim da exportacao.';return;}b.disabled=true;var lines=[],log=function(s){lines.push(s);D.ev('info','BENCH2 '+s);tx.value=lines.join('\n');};tx.value='A medir (cerca de 30 s)\u2026';
+    try{await bench2(log);log('Carrega em "Copiar tudo": estas linhas ficam no relatorio (seccao EVENTOS).');}catch(e){log('erro: '+e.message);}b.disabled=false;};
+  h.insertBefore(b,x);
+}
+addBtn2();document.addEventListener('DOMContentLoaded',addBtn2);window.addEventListener('load',addBtn2);
+})();
+
